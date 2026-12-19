@@ -14,9 +14,9 @@
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
-    "@biomejs/biome": "^2.3.15"
+    "@biomejs/biome": "^2.6.11"
   },
   "dependencies": {
-    "playwright": "^1.58.2"
+    "playwright": "^1.66.1"
   }
 }

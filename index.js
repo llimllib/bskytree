@@ -690,7 +690,7 @@ function updateNodeElements() {
 
   // Add/update elements for visible nodes
   for (const node of allVisible) {
-    if (!node.element || !node.element.parentNode) {
+    if (!node.element?.parentNode) {
       node.element = createNodeElement(node);
       nodesContainer.appendChild(node.element);
     }
