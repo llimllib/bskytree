@@ -92,6 +92,11 @@ const NODE_MIN_HEIGHT = 100;
 const H_SPACING = 20;
 const V_SPACING = 30;
 
+// Nodes with more children than this wrap them into multiple rows
+const WRAP_COLS = 10;
+// Horizontal space reserved to the left of wrapped children for the trunk edge
+const TRUNK_GUTTER = 30;
+
 // Tree limits to prevent runaway threads
 const MAX_NODES = 500;
 const MAX_DEPTH = 50;
@@ -355,23 +360,55 @@ function layoutTree(root) {
 
   const allNodes = [];
 
-  // First pass: collect all nodes and calculate subtree widths
-  function calcWidth(node) {
+  // First pass: collect all nodes and calculate subtree sizes. Nodes with
+  // many children wrap them into rows of WRAP_COLS.
+  function calcSize(node) {
+    node.wrapRows = null;
     if (node.collapsed || node.children.length === 0) {
+      node.childrenWidth = 0;
       node.subtreeWidth = node.width;
+      node.subtreeHeight = node.height;
     } else {
-      let childrenWidth = 0;
       for (const child of node.children) {
-        calcWidth(child);
-        childrenWidth += child.subtreeWidth + H_SPACING;
+        calcSize(child);
       }
-      childrenWidth -= H_SPACING;
+
+      const wrapped = node.children.length > WRAP_COLS;
+      const rows = [];
+      for (let i = 0; i < node.children.length; i += WRAP_COLS) {
+        rows.push(
+          wrapped
+            ? node.children.slice(i, i + WRAP_COLS)
+            : node.children.slice(),
+        );
+        if (!wrapped) break;
+      }
+
+      let childrenWidth = 0;
+      let childrenHeight = 0;
+      for (const row of rows) {
+        let rowWidth = -H_SPACING;
+        let rowHeight = 0;
+        for (const child of row) {
+          rowWidth += child.subtreeWidth + H_SPACING;
+          rowHeight = Math.max(rowHeight, child.subtreeHeight);
+        }
+        childrenWidth = Math.max(childrenWidth, rowWidth);
+        childrenHeight += rowHeight + V_SPACING;
+      }
+      if (wrapped) {
+        childrenWidth += TRUNK_GUTTER;
+        node.wrapRows = rows;
+      }
+
+      node.childrenWidth = childrenWidth;
       node.subtreeWidth = Math.max(node.width, childrenWidth);
+      node.subtreeHeight = node.height + childrenHeight;
     }
     allNodes.push(node);
   }
 
-  calcWidth(root);
+  calcSize(root);
 
   // Second pass: assign positions
   function positionNode(node, x, y) {
@@ -379,6 +416,25 @@ function layoutTree(root) {
 
     if (node.collapsed || node.children.length === 0) {
       node.x = x + (node.subtreeWidth - node.width) / 2;
+    } else if (node.wrapRows) {
+      // Center the children block within the subtree, leaving the trunk
+      // gutter on its left
+      const blockX = x + (node.subtreeWidth - node.childrenWidth) / 2;
+      node.trunkX = blockX + TRUNK_GUTTER / 2;
+      let rowY = y + node.height + V_SPACING;
+      node.rowTops = [];
+      for (const row of node.wrapRows) {
+        node.rowTops.push(rowY);
+        let childX = blockX + TRUNK_GUTTER;
+        let rowHeight = 0;
+        for (const child of row) {
+          positionNode(child, childX, rowY);
+          childX += child.subtreeWidth + H_SPACING;
+          rowHeight = Math.max(rowHeight, child.subtreeHeight);
+        }
+        rowY += rowHeight + V_SPACING;
+      }
+      node.x = blockX + node.childrenWidth / 2 - node.width / 2;
     } else {
       let childX = x;
       for (const child of node.children) {
@@ -695,7 +751,70 @@ function createAndMeasureNodes(root) {
   nodesContainer.style.visibility = "";
 }
 
-// Draw rounded rectangle
+// Draw parent→child edges for a list of nodes
+function drawEdges(nodeList, color) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  for (const node of nodeList) {
+    if (node.collapsed || node.children.length === 0) continue;
+
+    const startX = node.x + node.width / 2;
+    const startY = node.y + node.height;
+
+    if (node.wrapRows) {
+      drawWrappedEdges(node, startX, startY);
+      continue;
+    }
+
+    for (const child of node.children) {
+      const endX = child.x + child.width / 2;
+      const endY = child.y;
+
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.bezierCurveTo(
+        startX,
+        startY + V_SPACING / 2,
+        endX,
+        endY - V_SPACING / 2,
+        endX,
+        endY,
+      );
+      ctx.stroke();
+    }
+  }
+}
+
+// Orthogonal "bus" edges for a node whose children wrap into rows: a trunk
+// runs down the left gutter, with a horizontal bus above each row and a short
+// drop to each child
+function drawWrappedEdges(node, startX, startY) {
+  const busYs = node.rowTops.map((top) => top - V_SPACING / 2);
+  const trunkX = node.trunkX;
+
+  ctx.beginPath();
+  // Parent down to the first bus, then over to the trunk and down it
+  ctx.moveTo(startX, startY);
+  ctx.lineTo(startX, busYs[0]);
+  ctx.lineTo(trunkX, busYs[0]);
+  ctx.lineTo(trunkX, busYs[busYs.length - 1]);
+
+  node.wrapRows.forEach((row, i) => {
+    const busY = busYs[i];
+    const last = row[row.length - 1];
+    ctx.moveTo(trunkX, busY);
+    const lastX = last.x + last.width / 2;
+    // The first bus must also reach the parent's drop line
+    ctx.lineTo(i === 0 ? Math.max(startX, lastX) : lastX, busY);
+    for (const child of row) {
+      const childX = child.x + child.width / 2;
+      ctx.moveTo(childX, busY);
+      ctx.lineTo(childX, child.y);
+    }
+  });
+  ctx.stroke();
+}
+
 // Render everything
 function render() {
   ctx.clearRect(0, 0, width, height);
@@ -727,57 +846,11 @@ function render() {
   ctx.scale(zoom, zoom);
 
   // Draw edges first
-  ctx.strokeStyle = "#0f3460";
-  ctx.lineWidth = 2;
-  for (const node of nodes) {
-    if (!node.collapsed) {
-      for (const child of node.children) {
-        const startX = node.x + node.width / 2;
-        const startY = node.y + node.height;
-        const endX = child.x + child.width / 2;
-        const endY = child.y;
+  drawEdges(nodes, "#0f3460");
 
-        ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        ctx.bezierCurveTo(
-          startX,
-          startY + V_SPACING / 2,
-          endX,
-          endY - V_SPACING / 2,
-          endX,
-          endY,
-        );
-        ctx.stroke();
-      }
-    }
-  }
-
-  // Draw reskeet tree edges
+  // Draw reskeet tree edges, slightly different color
   for (const reskeetTree of reskeetTrees) {
-    ctx.strokeStyle = "#2d4a3e"; // Slightly different color for reskeet trees
-    ctx.lineWidth = 2;
-    for (const node of reskeetTree.nodes) {
-      if (!node.collapsed) {
-        for (const child of node.children) {
-          const startX = node.x + node.width / 2;
-          const startY = node.y + node.height;
-          const endX = child.x + child.width / 2;
-          const endY = child.y;
-
-          ctx.beginPath();
-          ctx.moveTo(startX, startY);
-          ctx.bezierCurveTo(
-            startX,
-            startY + V_SPACING / 2,
-            endX,
-            endY - V_SPACING / 2,
-            endX,
-            endY,
-          );
-          ctx.stroke();
-        }
-      }
-    }
+    drawEdges(reskeetTree.nodes, "#2d4a3e");
   }
 
   // Draw labels above reskeet trees
@@ -999,16 +1072,20 @@ function layoutReskeetTrees(mainNodes) {
     layoutTree(reskeetTree.root);
     reskeetTree.nodes = getVisibleNodes(reskeetTree.root);
 
-    // Find the min X of this tree
+    // Find the min X of this tree, including any trunk gutters
     let minX = Number.POSITIVE_INFINITY;
     for (const node of reskeetTree.nodes) {
       minX = Math.min(minX, node.x);
+      if (node.wrapRows && !node.collapsed) {
+        minX = Math.min(minX, node.trunkX - TRUNK_GUTTER / 2);
+      }
     }
 
     // Offset all nodes to position tree at currentX
     const offsetX = currentX - minX;
     for (const node of reskeetTree.nodes) {
       node.x += offsetX;
+      if (node.trunkX !== undefined) node.trunkX += offsetX;
     }
 
     // Update currentX for next tree
