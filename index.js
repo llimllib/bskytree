@@ -1099,25 +1099,28 @@ function layoutReskeetTrees(mainNodes) {
 
 // Hit test
 // Event handlers
-canvas.addEventListener(
-  "wheel",
-  (e) => {
-    e.preventDefault();
-    const mouseX = e.offsetX;
-    const mouseY = e.offsetY;
+function handleWheel(e) {
+  e.preventDefault();
+  // Use canvas-relative coordinates so zoom works the same whether the
+  // pointer is over the background canvas or over a post card
+  const rect = canvas.getBoundingClientRect();
+  const mouseX = e.clientX - rect.left;
+  const mouseY = e.clientY - rect.top;
 
-    const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1;
-    const newZoom = Math.max(0.1, Math.min(3, zoom * zoomFactor));
+  const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1;
+  const newZoom = Math.max(0.1, Math.min(3, zoom * zoomFactor));
 
-    // Zoom toward mouse position
-    panX = mouseX - (mouseX - panX) * (newZoom / zoom);
-    panY = mouseY - (mouseY - panY) * (newZoom / zoom);
-    zoom = newZoom;
+  // Zoom toward mouse position
+  panX = mouseX - (mouseX - panX) * (newZoom / zoom);
+  panY = mouseY - (mouseY - panY) * (newZoom / zoom);
+  zoom = newZoom;
 
-    render();
-  },
-  { passive: false },
-);
+  render();
+}
+
+canvas.addEventListener("wheel", handleWheel, { passive: false });
+// Wheel events over post cards bubble up to the nodes container
+nodesContainer.addEventListener("wheel", handleWheel, { passive: false });
 
 canvas.addEventListener("mousedown", (e) => {
   isDragging = true;
